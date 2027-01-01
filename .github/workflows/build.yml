@@ -4,9 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       kernel_version:
-        description: "CachyOS kernel version to build, e.g. 7.3.4-1"
+        description: "CachyOS kernel version to build, e.g. 7.4.0-5"
         required: true
         type: string
+      scheduler:
+        description: "CPU scheduler: both (eevdf + bore in parallel), eevdf (stock), or bore (CachyOS patch)"
+        required: true
+        type: choice
+        default: both
+        options:
+          - both
+          - eevdf
+          - bore
 
 permissions:
   contents: write
@@ -16,31 +25,74 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: Resolve build matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      schedulers: ${{ steps.plan.outputs.schedulers }}
+    steps:
+      - name: Resolve requested version and schedulers
+        id: plan
+        env:
+          REQUESTED_VERSION: ${{ inputs.kernel_version }}
+          REQUESTED_SCHEDULER: ${{ inputs.scheduler }}
+        run: |
+          set -euo pipefail
+          requested="$REQUESTED_VERSION"
+          version="${requested#cachyos-}"
+          if [ -z "$version" ]; then
+            echo "kernel_version input is required, e.g. 7.4.0-5" >&2
+            exit 1
+          fi
+          case "$REQUESTED_SCHEDULER" in
+            both)  schedulers='["bore","eevdf"]' ;;
+            bore)  schedulers='["bore"]' ;;
+            eevdf) schedulers='["eevdf"]' ;;
+            *)
+              echo "scheduler must be 'both', 'eevdf', or 'bore', got '$REQUESTED_SCHEDULER'" >&2
+              exit 1
+              ;;
+          esac
+          echo "Requested version: $version (schedulers: $schedulers)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "schedulers=$schedulers" >> "$GITHUB_OUTPUT"
+
   build:
-    name: Build and release kernel debs
+    name: Build and release (${{ matrix.scheduler }})
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        scheduler: ${{ fromJSON(needs.plan.outputs.schedulers) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Resolve requested kernel version
+      - name: Resolve target metadata
         id: ver
         env:
-          REQUESTED_VERSION: ${{ inputs.kernel_version }}
+          REQUESTED_VERSION: ${{ needs.plan.outputs.version }}
+          REQUESTED_SCHEDULER: ${{ matrix.scheduler }}
         run: |
           set -euo pipefail
-          requested="$REQUESTED_VERSION"
-          version="${requested#cachyos-}"
-          if [ -z "$version" ]; then
-            echo "kernel_version input is required, e.g. 7.3.4-1" >&2
-            exit 1
-          fi
-          echo "Building requested version: $version"
+          version="$REQUESTED_VERSION"
+          case "$REQUESTED_SCHEDULER" in
+            bore)  flavor="bore";  suffix="cachyos" ;;
+            eevdf) flavor="eevdf"; suffix="cachyos-eevdf" ;;
+            *)
+              echo "scheduler must be 'eevdf' or 'bore', got '$REQUESTED_SCHEDULER'" >&2
+              exit 1
+              ;;
+          esac
+          echo "Building requested version: $version (scheduler: $flavor)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$version-cachyos" >> "$GITHUB_OUTPUT"
+          echo "scheduler=$flavor" >> "$GITHUB_OUTPUT"
+          echo "tag=$version-$suffix" >> "$GITHUB_OUTPUT"
 
       - name: Check whether this version was already released
         id: tag
@@ -90,6 +142,7 @@ jobs:
         if: steps.tag.outputs.exists == 'false'
         env:
           CPU_LEVEL: "3"
+          SCHEDULER: ${{ steps.ver.outputs.scheduler }}
         run: |
           chmod +x scripts/build-kernel-ci.sh
           bash scripts/build-kernel-ci.sh "${{ steps.ver.outputs.version }}"
@@ -104,7 +157,7 @@ jobs:
         if: steps.tag.outputs.exists == 'false'
         uses: actions/upload-artifact@v4
         with:
-          name: cachyos-kernel-debs-${{ steps.ver.outputs.version }}
+          name: cachyos-kernel-debs-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.scheduler }}
           path: |
             ci-build/packages/*.deb
             ci-build/packages/SHA256SUMS
@@ -117,7 +170,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "${{ steps.ver.outputs.tag }}" -m "CachyOS kernel ${{ steps.ver.outputs.version }}"
+          git tag -a "${{ steps.ver.outputs.tag }}" -m "CachyOS kernel ${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.scheduler }})"
           git push origin "${{ steps.ver.outputs.tag }}"
 
       - name: Create GitHub Release
@@ -128,7 +181,17 @@ jobs:
           set -euo pipefail
           tag="${{ steps.ver.outputs.tag }}"
           version="${{ steps.ver.outputs.version }}"
-          gh release create "$tag" --verify-tag \
-            --title "CachyOS $tag (clang ThinLTO + O3 + BORE)" \
-            --notes "Automated Debian kernel build: BORE scheduler, clang + ThinLTO + O3, x86-64-v3. Kernel version: $version. Toolchain: latest stable LLVM at build time." \
+          scheduler="${{ steps.ver.outputs.scheduler }}"
+          if [ "$scheduler" = "bore" ]; then
+            title="CachyOS $tag (clang ThinLTO + O3 + BORE)"
+            sched_note="BORE scheduler (CachyOS kernel-patches)"
+            latest_flag="--latest"
+          else
+            title="CachyOS $tag (clang ThinLTO + O3 + EEVDF)"
+            sched_note="stock EEVDF scheduler (no BORE patch)"
+            latest_flag="--latest=false"
+          fi
+          gh release create "$tag" --verify-tag "$latest_flag" \
+            --title "$title" \
+            --notes "Automated Debian kernel build: $sched_note, clang + ThinLTO + O3, x86-64-v3. Kernel version: $version. Toolchain: latest stable LLVM at build time." \
             ci-build/packages/*.deb ci-build/packages/SHA256SUMS

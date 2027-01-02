@@ -210,6 +210,10 @@ jobs:
       - name: Stage release assets and checksums
         run: |
           set -euo pipefail
+          if [ ! -d ci-nvidia-artifacts ]; then
+            echo "ERROR: no verification artifacts were uploaded by verify jobs" >&2
+            exit 1
+          fi
           find ci-nvidia-artifacts -maxdepth 1 -type f \( -name '*.deb' -o -name 'build-log-*.txt' \) -exec cp {} ci-nvidia-release/ \;
           if ls ci-nvidia-release/*.deb >/dev/null 2>&1; then
             (cd ci-nvidia-release && sha256sum ./*.deb > SHA256SUMS)

@@ -35,7 +35,7 @@ WORK="${CI_NVIDIA_WORK:-$(mktemp -d)}"
 trap 'rm -rf "${WORK}"' EXIT
 
 echo ">>> Installing kernel headers from ${HEADERS_DEB}..."
-KREL="$(dpkg-deb -c "${HEADERS_DEB}" | sed -n 's|^\./lib/modules/\([^/]*\)/build.*|\1|p' | head -n 1)"
+KREL="$(dpkg-deb -c "${HEADERS_DEB}" | awk 'match($0, /\.\/lib\/modules\/[^\/]+\/build([[:space:]]|$)/) { s = substr($0, RSTART + 14, RLENGTH - 14); sub(/\/build.*$/, "", s); if (!found) { print s; found=1 } }')"
 if [ -z "${KREL}" ]; then
   echo "ERROR: could not determine kernel release from ${HEADERS_DEB}" >&2
   exit 1
@@ -49,7 +49,7 @@ KBUILD="/lib/modules/${KREL}/build"
 # Detect the clang version that originally built this kernel release.
 KERNEL_LLVM_VER=""
 if [ -f "${KBUILD}/include/generated/compile.h" ]; then
-  KERNEL_LLVM_VER="$(sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p' "${KBUILD}/include/generated/compile.h" | head -n 1)"
+  KERNEL_LLVM_VER="$(sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p' "${KBUILD}/include/generated/compile.h" | sed -n '1p')"
 fi
 echo ">>> Kernel built with LLVM: ${KERNEL_LLVM_VER:-unknown}"
 
@@ -77,8 +77,8 @@ tar -xJf "${WORK}/llvm.tar.xz" -C "${WORK}/llvm" --strip-components=1
 export PATH="${WORK}/llvm/bin:${PATH}"
 export LLVM=1
 
-clang --version | head -n 1
-ld.lld --version | head -n 1
+clang --version | sed -n '1p'
+ld.lld --version | sed -n '1p'
 
 echo ">>> Fetching NVIDIA open-gpu-kernel-modules ${DRIVER_VER}..."
 SRC_TAR="${WORK}/nvidia-open-${DRIVER_VER}.tar.gz"
@@ -128,7 +128,7 @@ if [ "${BUILD_RC}" -eq 0 ]; then
   fi
 else
   echo ">>> Build FAILED (rc=${BUILD_RC}) in ${DURATION_S}s"
-  ERROR_SUMMARY="$(grep -E '(fatal error:|error:)' "${LOG_FILE}" | head -n 3 | sed 's/^[[:space:]]*//' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+  ERROR_SUMMARY="$(awk '/(fatal error:|error:)/ && c < 3 { gsub(/^[[:space:]]+/, ""); out = (c++ ? out " " : "") $0 } END { print out }' "${LOG_FILE}")"
   if [ -z "${ERROR_SUMMARY}" ]; then
     ERROR_SUMMARY="$(tail -n 5 "${LOG_FILE}" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
   fi

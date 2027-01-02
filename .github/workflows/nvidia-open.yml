@@ -157,9 +157,41 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  verify_userspace:
+    name: Verify userspace .run packaging
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify .run packaging layout (never retains or uploads binaries)
+        env:
+          DRIVER_VERSION: ${{ needs.plan.outputs.driver_version }}
+        run: |
+          mkdir -p ci-nvidia-userspace
+          chmod +x scripts/pack-nvidia-userspace.py
+          set +e
+          python3 scripts/pack-nvidia-userspace.py "$DRIVER_VERSION" \
+            --verify-only \
+            --out-json ci-nvidia-userspace/userspace-check.json
+          rc=$?
+          set -e
+          echo "Userspace check exit code: $rc"
+          test -f ci-nvidia-userspace/userspace-check.json
+
+      - name: Upload userspace check metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvidia-userspace-check-${{ needs.plan.outputs.driver_version }}
+          path: ci-nvidia-userspace/userspace-check.json
+          retention-days: 14
+          if-no-files-found: error
+
   release:
     name: Publish NVIDIA open release and compat matrix
-    needs: [plan, verify]
+    needs: [plan, verify, verify_userspace]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     steps:
@@ -196,6 +228,10 @@ jobs:
           if [ -f ci-nvidia-release/compat-matrix.json ]; then
             EXISTING="ci-nvidia-release/compat-matrix.json"
           fi
+          USERSPACE=""
+          if [ -f ci-nvidia-artifacts/userspace-check.json ]; then
+            USERSPACE="ci-nvidia-artifacts/userspace-check.json"
+          fi
           python3 scripts/render-nvidia-compat.py \
             --driver-version "$DRIVER_VERSION" \
             --release-tag "$RELEASE_TAG" \
@@ -204,7 +240,8 @@ jobs:
             --out-notes ci-nvidia-release/RELEASE_NOTES.md \
             --publish-mode "$PUBLISH_MODE" \
             --repo "$REPO" \
-            --existing-json "$EXISTING"
+            --existing-json "$EXISTING" \
+            --userspace-json "$USERSPACE"
           cat ci-nvidia-release/RELEASE_NOTES.md
 
       - name: Stage release assets and checksums
@@ -215,6 +252,8 @@ jobs:
             exit 1
           fi
           find ci-nvidia-artifacts -maxdepth 1 -type f \( -name '*.deb' -o -name 'build-log-*.txt' \) -exec cp {} ci-nvidia-release/ \;
+          cp scripts/pack-nvidia-userspace.py ci-nvidia-release/
+          chmod +x ci-nvidia-release/pack-nvidia-userspace.py
           if ls ci-nvidia-release/*.deb >/dev/null 2>&1; then
             (cd ci-nvidia-release && sha256sum ./*.deb > SHA256SUMS)
           fi

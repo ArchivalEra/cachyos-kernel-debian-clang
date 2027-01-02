@@ -15,7 +15,7 @@ Read `.github/workflows/` for the details. Short version:
 | Workflow | Trigger | Release tags | Ships |
 |---|---|---|---|
 | `build.yml` | `workflow_dispatch` (`kernel_version`, `scheduler`) | `<ver>-cachyos` (BORE, `Latest`), `<ver>-cachyos-eevdf` (stock EEVDF) | `linux-image`, `linux-headers`, `-dbg`, `linux-libc-dev`, `SHA256SUMS` |
-| `nvidia-open.yml` | `workflow_dispatch` (`driver_version`, `kernel_tags`, `publish_mode`) | `nvidia-open-<drv>` (never `Latest`) | Compat matrix in Release body, `compat-matrix.json`, prebuilt `.deb`s (or `build-log-*.txt`), `SHA256SUMS` |
+| `nvidia-open.yml` | `workflow_dispatch` (`driver_version`, `kernel_tags`, `publish_mode`) | `nvidia-open-<drv>` (never `Latest`) | Kernel + userspace `.run` compat matrix in Release body, `compat-matrix.json`, `pack-nvidia-userspace.py`, prebuilt module `.deb`s (or `build-log-*.txt`), `SHA256SUMS` |
 
 CPU floor: **x86-64-v3** (AVX2 + BMI2, Haswell/Zen1 or newer). Older CPUs get `SIGILL` instead of a desktop.
 

@@ -34,15 +34,22 @@ def main() -> None:
     ap.add_argument("--publish-mode", required=True)
     ap.add_argument("--repo", required=True)
     ap.add_argument("--existing-json", default="")
+    ap.add_argument("--userspace-json", default="")
     args = ap.parse_args()
 
     merged: dict[str, dict] = {}
+    existing_userspace = None
     if args.existing_json and Path(args.existing_json).is_file():
         old = json.loads(Path(args.existing_json).read_text(encoding="utf-8"))
+        existing_userspace = old.get("userspace")
         for row in old.get("results", []):
             ktag = row.get("kernel_tag")
             if ktag:
                 merged[ktag] = row
+
+    userspace = existing_userspace
+    if args.userspace_json and Path(args.userspace_json).is_file():
+        userspace = json.loads(Path(args.userspace_json).read_text(encoding="utf-8"))
 
     new_rows = []
     for p in sorted(Path(args.input_dir).rglob("compat-*.json")):
@@ -66,6 +73,7 @@ def main() -> None:
             "compatible": len(passed),
             "incompatible": len(failed),
         },
+        "userspace": userspace,
         "results": rows,
     }
     Path(args.out_json).write_text(
@@ -108,12 +116,42 @@ def main() -> None:
             notes = f"`{err}` (see `{log_name}`)" if err else f"see `{log_name}`"
         lines.append(f"| {ktag_link} | {krel} | {llvm_cell} | {status} | {dur} | {notes} |")
 
+    if userspace:
+        u_status = "✅ Compatible" if userspace.get("status") == "pass" else "❌ Incompatible"
+        u_chk = "OK" if userspace.get("check_ok") else "FAIL"
+        u_fw = len(userspace.get("firmware_files", []))
+        u_libs = userspace.get("libs_count", 0)
+        u_broken = len(userspace.get("broken_symlinks", []))
+        u_dur = f"{userspace.get('duration_s', 0)}s"
+        u_note = (
+            f"modprobe `{userspace.get('modprobe_mode', 'unknown')}`"
+            if userspace.get("status") == "pass"
+            else sanitize_cell(userspace.get("error_summary", ""))
+        )
+        lines.extend([
+            "",
+            "## Userspace `.run` Packaging Check (Verification Only)",
+            "",
+            "| Installer | `--check` | Libs | Firmware | Broken links | Status | Time | Notes |",
+            "|---|---|---:|---:|---:|---|---:|---|",
+            f"| `NVIDIA-Linux-x86_64-{args.driver_version}.run` | {u_chk} | {u_libs} | {u_fw} | {u_broken} | {u_status} | {u_dur} | {u_note} |",
+            "",
+            "No proprietary userspace binaries or GSP firmware are uploaded to this Release. "
+            "To build the matching local `.deb` on your own machine using the attached `pack-nvidia-userspace.py`:",
+            "",
+            "```bash",
+            f"python3 pack-nvidia-userspace.py {args.driver_version}",
+            f"sudo apt install ./nvidia-userspace_{args.driver_version}-1_amd64.deb ./nvidia-open-modules-<krel>_{args.driver_version}-1_amd64.deb",
+            "```",
+        ])
+
     lines.extend([
         "",
         "## Notes & Licensing",
         "",
         "- **No custom patches are applied** during verification: results reflect unmodified upstream `NVIDIA/open-gpu-kernel-modules`.",
         "- **Kernel modules only (`Dual MIT/GPL`)**: this Release never includes proprietary NVIDIA userspace libraries or GSP firmware.",
+        "- `pack-nvidia-userspace.py` (`AGPL-3.0-only`) downloads and repackages the official `.run` locally on your machine.",
         f"- Your userspace driver stack and `firmware-nvidia-gsp` must match `{args.driver_version}`.",
     ])
 

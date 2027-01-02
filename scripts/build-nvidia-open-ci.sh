@@ -180,7 +180,7 @@ Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
 Depends: linux-image-${KREL}
 Provides: nvidia-open-modules-${DRIVER_VER}
-Maintainer: cachyos-kernel-debian-clang CI <noreply@github.com>
+Maintainer: cachyos-kernel-driver-debian CI <noreply@github.com>
 Homepage: https://github.com/NVIDIA/open-gpu-kernel-modules
 Description: Prebuilt NVIDIA open kernel modules (${DRIVER_VER}) for ${KREL}
  Prebuilt Dual MIT/GPL kernel modules (nvidia, nvidia-modeset, nvidia-drm,

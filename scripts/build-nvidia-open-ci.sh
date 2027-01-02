@@ -76,6 +76,17 @@ curl -fL --retry 3 -o "${WORK}/llvm.tar.xz" "${LLVM_URL}"
 tar -xJf "${WORK}/llvm.tar.xz" -C "${WORK}/llvm" --strip-components=1
 export PATH="${WORK}/llvm/bin:${PATH}"
 export LLVM=1
+export CC=clang
+export CXX=clang++
+export LD=ld.lld
+export AR=llvm-ar
+export NM=llvm-nm
+export OBJCOPY=llvm-objcopy
+export OBJDUMP=llvm-objdump
+export READELF=llvm-readelf
+export STRIP=llvm-strip
+export HOSTCC=clang
+export HOSTCXX=clang++
 
 clang --version | sed -n '1p'
 ld.lld --version | sed -n '1p'
@@ -100,6 +111,17 @@ make -C "${WORK}/src" \
   IGNORE_PREEMPT_RT_PRESENCE=1 \
   IGNORE_XEN_PRESENCE=1 \
   LLVM=1 \
+  CC=clang \
+  CXX=clang++ \
+  LD=ld.lld \
+  AR=llvm-ar \
+  NM=llvm-nm \
+  OBJCOPY=llvm-objcopy \
+  OBJDUMP=llvm-objdump \
+  READELF=llvm-readelf \
+  STRIP=llvm-strip \
+  HOSTCC=clang \
+  HOSTCXX=clang++ \
   modules >"${LOG_FILE}" 2>&1
 BUILD_RC=$?
 set -e
@@ -128,7 +150,7 @@ if [ "${BUILD_RC}" -eq 0 ]; then
   fi
 else
   echo ">>> Build FAILED (rc=${BUILD_RC}) in ${DURATION_S}s"
-  ERROR_SUMMARY="$(awk '/(fatal error:|error:)/ && c < 3 { gsub(/^[[:space:]]+/, ""); out = (c++ ? out " " : "") $0 } END { print out }' "${LOG_FILE}")"
+  ERROR_SUMMARY="$(awk '/(fatal error:|error:)/ { gsub(/^[[:space:]]+/, ""); if (!seen[$0]++ && c < 3) out = (c++ ? out " " : "") $0 } END { print out }' "${LOG_FILE}")"
   if [ -z "${ERROR_SUMMARY}" ]; then
     ERROR_SUMMARY="$(tail -n 5 "${LOG_FILE}" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
   fi

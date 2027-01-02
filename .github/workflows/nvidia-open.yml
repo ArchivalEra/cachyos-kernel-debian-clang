@@ -1,0 +1,245 @@
+name: Build and verify NVIDIA open modules
+
+on:
+  workflow_dispatch:
+    inputs:
+      driver_version:
+        description: "NVIDIA open-gpu-kernel-modules tag (e.g. 620.73.04, 621.73.07, or latest)"
+        required: true
+        type: string
+        default: latest
+      kernel_tags:
+        description: "Kernel release tags to test: 'all' or comma-separated list (e.g. 7.4.0-5-cachyos,7.3.4-1-cachyos)"
+        required: true
+        type: string
+        default: all
+      publish_mode:
+        description: "Publish prebuilt .deb modules + compat matrix, or compat matrix only"
+        required: true
+        type: choice
+        default: compat-and-debs
+        options:
+          - compat-and-debs
+          - compat-only
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nvidia-open-${{ inputs.driver_version }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Resolve driver and kernel matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      driver_version: ${{ steps.plan.outputs.driver_version }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      kernels: ${{ steps.plan.outputs.kernels }}
+    steps:
+      - name: Resolve NVIDIA driver version and repo kernel releases
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REQUESTED_DRIVER: ${{ inputs.driver_version }}
+          REQUESTED_KERNELS: ${{ inputs.kernel_tags }}
+        run: |
+          set -euo pipefail
+          driver="$REQUESTED_DRIVER"
+          if [ "$driver" = "latest" ]; then
+            driver="$(gh release list --repo NVIDIA/open-gpu-kernel-modules -L 1 --exclude-pre-releases --json tagName --jq '.[0].tagName')"
+          fi
+          if [ -z "$driver" ] || [ "$driver" = "null" ]; then
+            echo "ERROR: could not resolve NVIDIA driver version" >&2
+            exit 1
+          fi
+          echo "Target NVIDIA open-gpu-kernel-modules: $driver"
+
+          releases_json="$(gh api --paginate --slurp "repos/${REPO}/releases?per_page=100" | jq 'add')"
+          kernels_json="$(python3 - "$releases_json" "$REQUESTED_KERNELS" <<'PY'
+          import json, sys
+
+          releases = json.loads(sys.argv[1])
+          requested = sys.argv[2].strip()
+          want = None
+          if requested and requested.lower() != "all":
+              want = [t.strip() for t in requested.split(",") if t.strip()]
+
+          by_tag = {}
+          for rel in releases:
+              if rel.get("draft"):
+                  continue
+              tag = rel["tag_name"]
+              headers = [
+                  a for a in rel.get("assets", [])
+                  if a["name"].startswith("linux-headers-") and a["name"].endswith(".deb")
+              ]
+              if not headers:
+                  continue
+              asset = headers[0]
+              by_tag[tag] = {
+                  "tag": tag,
+                  "headers_asset": asset["name"],
+                  "headers_url": asset["browser_download_url"],
+              }
+
+          if want is None:
+              selected = list(by_tag.values())
+          else:
+              missing = [t for t in want if t not in by_tag]
+              if missing:
+                  print(f"ERROR: kernel release tags missing linux-headers-*.deb: {', '.join(missing)}", file=sys.stderr)
+                  sys.exit(1)
+              selected = [by_tag[t] for t in want]
+
+          if not selected:
+              print("ERROR: no kernel releases with linux-headers-*.deb found", file=sys.stderr)
+              sys.exit(1)
+
+          print(json.dumps(selected))
+          PY
+          )"
+          echo "Kernel matrix: $kernels_json"
+          echo "driver_version=$driver" >> "$GITHUB_OUTPUT"
+          echo "release_tag=nvidia-open-$driver" >> "$GITHUB_OUTPUT"
+          echo "kernels=$kernels_json" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify (${{ matrix.tag }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.kernels) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex cpio fakeroot jq curl tar xz-utils zstd kmod python3 \
+            libdw-dev libssl-dev libelf-dev pahole dpkg-dev make gcc
+
+      - name: Download kernel headers package
+        env:
+          HEADERS_URL: ${{ matrix.headers_url }}
+          HEADERS_ASSET: ${{ matrix.headers_asset }}
+        run: |
+          mkdir -p ci-nvidia/headers ci-nvidia/out
+          curl -fL --retry 3 -o "ci-nvidia/headers/${HEADERS_ASSET}" "$HEADERS_URL"
+
+      - name: Build and verify NVIDIA open modules
+        env:
+          DRIVER_VERSION: ${{ needs.plan.outputs.driver_version }}
+          KERNEL_TAG: ${{ matrix.tag }}
+          HEADERS_ASSET: ${{ matrix.headers_asset }}
+          PUBLISH_MODE: ${{ inputs.publish_mode }}
+        run: |
+          chmod +x scripts/build-nvidia-open-ci.sh
+          bash scripts/build-nvidia-open-ci.sh \
+            "$DRIVER_VERSION" \
+            "$KERNEL_TAG" \
+            "ci-nvidia/headers/${HEADERS_ASSET}" \
+            "ci-nvidia/out" \
+            "$PUBLISH_MODE"
+
+      - name: Upload per-kernel verification output
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvidia-open-${{ needs.plan.outputs.driver_version }}-${{ matrix.tag }}
+          path: ci-nvidia/out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Publish NVIDIA open release and compat matrix
+    needs: [plan, verify]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download verification artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ci-nvidia-artifacts
+          merge-multiple: true
+
+      - name: Fetch existing compat matrix (when refreshing partial tags)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.release_tag }}
+          REQUESTED_KERNELS: ${{ inputs.kernel_tags }}
+        run: |
+          mkdir -p ci-nvidia-release
+          if [ "$REQUESTED_KERNELS" != "all" ] && gh release view "$TAG" >/dev/null 2>&1; then
+            gh release download "$TAG" --pattern "compat-matrix.json" --dir ci-nvidia-release --clobber || true
+          fi
+
+      - name: Render compatibility matrix and Release notes
+        env:
+          DRIVER_VERSION: ${{ needs.plan.outputs.driver_version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+          PUBLISH_MODE: ${{ inputs.publish_mode }}
+          REPO: ${{ github.repository }}
+        run: |
+          EXISTING=""
+          if [ -f ci-nvidia-release/compat-matrix.json ]; then
+            EXISTING="ci-nvidia-release/compat-matrix.json"
+          fi
+          python3 scripts/render-nvidia-compat.py \
+            --driver-version "$DRIVER_VERSION" \
+            --release-tag "$RELEASE_TAG" \
+            --input-dir ci-nvidia-artifacts \
+            --out-json ci-nvidia-release/compat-matrix.json \
+            --out-notes ci-nvidia-release/RELEASE_NOTES.md \
+            --publish-mode "$PUBLISH_MODE" \
+            --repo "$REPO" \
+            --existing-json "$EXISTING"
+          cat ci-nvidia-release/RELEASE_NOTES.md
+
+      - name: Stage release assets and checksums
+        run: |
+          set -euo pipefail
+          find ci-nvidia-artifacts -maxdepth 1 -type f \( -name '*.deb' -o -name 'build-log-*.txt' \) -exec cp {} ci-nvidia-release/ \;
+          if ls ci-nvidia-release/*.deb >/dev/null 2>&1; then
+            (cd ci-nvidia-release && sha256sum ./*.deb > SHA256SUMS)
+          fi
+          ls -lh ci-nvidia-release/
+
+      - name: Create or update independent GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.release_tag }}
+          DRIVER_VERSION: ${{ needs.plan.outputs.driver_version }}
+        run: |
+          set -euo pipefail
+          title="NVIDIA open kernel modules ${DRIVER_VERSION} (kernel compatibility matrix)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$title" --notes-file ci-nvidia-release/RELEASE_NOTES.md --latest=false
+            rm -f ci-nvidia-release/RELEASE_NOTES.md
+            gh release upload "$TAG" --clobber ci-nvidia-release/*
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              git tag -a "$TAG" -m "NVIDIA open kernel modules $DRIVER_VERSION compatibility release"
+              git push origin "$TAG"
+            fi
+            notes_path="$(mktemp)"
+            cp ci-nvidia-release/RELEASE_NOTES.md "$notes_path"
+            rm -f ci-nvidia-release/RELEASE_NOTES.md
+            gh release create "$TAG" --verify-tag --latest=false \
+              --title "$title" \
+              --notes-file "$notes_path" \
+              ci-nvidia-release/*
+          fi

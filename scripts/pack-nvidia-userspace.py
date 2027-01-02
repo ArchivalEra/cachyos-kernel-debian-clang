@@ -640,7 +640,7 @@ def main() -> int:
     ap.add_argument("--out-json", default="", help="Write structured check result JSON to this path")
     ap.add_argument("--no-auto-replace", action="store_true", help="Use fallback Provides list instead of inspecting local dpkg")
     ap.add_argument("--no-preserve-local-configs", action="store_true", help="Always emit built-in modprobe/udev/systemd configs")
-    ap.add_argument("--no-module-dep", action="store_true", help="Omit nvidia-open-modules-<ver> from Depends")
+    ap.add_argument("--require-module-dep", action="store_true", help="Add nvidia-open-modules-<ver> to Depends")
     args = ap.parse_args()
 
     version = args.version.strip()
@@ -749,7 +749,7 @@ def main() -> int:
                 version,
                 replace_pkgs=replace_pkgs,
                 provides_names=provides_names,
-                require_module_dep=not args.no_module_dep,
+                require_module_dep=args.require_module_dep,
             )
             out_dir = Path(args.out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)

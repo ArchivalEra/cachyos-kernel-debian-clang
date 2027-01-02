@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       driver_version:
-        description: "NVIDIA open-gpu-kernel-modules tag (e.g. 620.73.04, 621.73.07, or latest)"
+        description: "NVIDIA open-gpu-kernel-modules tag (e.g. 620.85.02, 621.73.07, or latest)"
         required: true
         type: string
         default: latest
@@ -13,14 +13,6 @@ on:
         required: true
         type: string
         default: all
-      publish_mode:
-        description: "Publish prebuilt .deb modules + compat matrix, or compat matrix only"
-        required: true
-        type: choice
-        default: compat-and-debs
-        options:
-          - compat-and-debs
-          - compat-only
 
 permissions:
   contents: write
@@ -139,15 +131,13 @@ jobs:
           DRIVER_VERSION: ${{ needs.plan.outputs.driver_version }}
           KERNEL_TAG: ${{ matrix.tag }}
           HEADERS_ASSET: ${{ matrix.headers_asset }}
-          PUBLISH_MODE: ${{ inputs.publish_mode }}
         run: |
           chmod +x scripts/build-nvidia-open-ci.sh
           bash scripts/build-nvidia-open-ci.sh \
             "$DRIVER_VERSION" \
             "$KERNEL_TAG" \
             "ci-nvidia/headers/${HEADERS_ASSET}" \
-            "ci-nvidia/out" \
-            "$PUBLISH_MODE"
+            "ci-nvidia/out"
 
       - name: Upload per-kernel verification output
         uses: actions/upload-artifact@v4
@@ -221,7 +211,6 @@ jobs:
         env:
           DRIVER_VERSION: ${{ needs.plan.outputs.driver_version }}
           RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
-          PUBLISH_MODE: ${{ inputs.publish_mode }}
           REPO: ${{ github.repository }}
         run: |
           EXISTING=""
@@ -238,25 +227,21 @@ jobs:
             --input-dir ci-nvidia-artifacts \
             --out-json ci-nvidia-release/compat-matrix.json \
             --out-notes ci-nvidia-release/RELEASE_NOTES.md \
-            --publish-mode "$PUBLISH_MODE" \
             --repo "$REPO" \
             --existing-json "$EXISTING" \
             --userspace-json "$USERSPACE"
           cat ci-nvidia-release/RELEASE_NOTES.md
 
-      - name: Stage release assets and checksums
+      - name: Stage release assets
         run: |
           set -euo pipefail
           if [ ! -d ci-nvidia-artifacts ]; then
             echo "ERROR: no verification artifacts were uploaded by verify jobs" >&2
             exit 1
           fi
-          find ci-nvidia-artifacts -maxdepth 1 -type f \( -name '*.deb' -o -name 'build-log-*.txt' \) -exec cp {} ci-nvidia-release/ \;
+          find ci-nvidia-artifacts -maxdepth 1 -type f -name 'build-log-*.txt' -exec cp {} ci-nvidia-release/ \;
           cp scripts/pack-nvidia-userspace.py ci-nvidia-release/
           chmod +x ci-nvidia-release/pack-nvidia-userspace.py
-          if ls ci-nvidia-release/*.deb >/dev/null 2>&1; then
-            (cd ci-nvidia-release && sha256sum ./*.deb > SHA256SUMS)
-          fi
           ls -lh ci-nvidia-release/
 
       - name: Create or update independent GitHub Release

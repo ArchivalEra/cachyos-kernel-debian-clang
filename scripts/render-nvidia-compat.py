@@ -31,7 +31,6 @@ def main() -> None:
     ap.add_argument("--input-dir", required=True)
     ap.add_argument("--out-json", required=True)
     ap.add_argument("--out-notes", required=True)
-    ap.add_argument("--publish-mode", required=True)
     ap.add_argument("--repo", required=True)
     ap.add_argument("--existing-json", default="")
     ap.add_argument("--userspace-json", default="")
@@ -66,7 +65,6 @@ def main() -> None:
         "driver_version": args.driver_version,
         "release_tag": args.release_tag,
         "updated_at": now,
-        "publish_mode": args.publish_mode,
         "tested_this_run": sorted(new_rows, key=version_key, reverse=True),
         "summary": {
             "total": len(rows),
@@ -91,7 +89,7 @@ def main() -> None:
         "",
         "## Kernel Compatibility Matrix",
         "",
-        "| Kernel Release Tag | Kernel Release | LLVM | Status | Time | Notes / Package |",
+        "| Kernel Release Tag | Kernel Release | LLVM | Status | Time | Notes |",
         "|---|---|---|---|---:|---|",
     ]
 
@@ -107,8 +105,7 @@ def main() -> None:
         dur = f"{r.get('duration_s', 0)}s"
         if r.get("status") == "pass":
             status = "✅ Compatible"
-            pkg = r.get("package") or ""
-            notes = f"`{pkg}`" if pkg else "build passed (compat-only)"
+            notes = "build passed"
         else:
             status = "❌ Incompatible"
             err = sanitize_cell(r.get("error_summary", ""))
@@ -130,18 +127,16 @@ def main() -> None:
         )
         lines.extend([
             "",
-            "## Userspace `.run` Packaging Check (Verification Only)",
+            "## Userspace `.run` Packaging Check",
             "",
             "| Installer | `--check` | Libs | Firmware | Broken links | Status | Time | Notes |",
             "|---|---|---:|---:|---:|---|---:|---|",
             f"| `NVIDIA-Linux-x86_64-{args.driver_version}.run` | {u_chk} | {u_libs} | {u_fw} | {u_broken} | {u_status} | {u_dur} | {u_note} |",
             "",
-            "No proprietary userspace binaries or GSP firmware are uploaded to this Release. "
-            "To build the matching local `.deb` on your own machine using the attached `pack-nvidia-userspace.py`:",
+            "This Release distributes **no** NVIDIA `.deb` packages. Use the attached `pack-nvidia-userspace.py` locally against the official `.run` installer:",
             "",
             "```bash",
             f"python3 pack-nvidia-userspace.py {args.driver_version}",
-            f"sudo apt install ./nvidia-userspace_{args.driver_version}-1_amd64.deb ./nvidia-open-modules-<krel>_{args.driver_version}-1_amd64.deb",
             "```",
         ])
 
@@ -149,17 +144,10 @@ def main() -> None:
         "",
         "## Notes & Licensing",
         "",
-        "- **No custom patches are applied** during verification: results reflect unmodified upstream `NVIDIA/open-gpu-kernel-modules`.",
-        "- **Kernel modules only (`Dual MIT/GPL`)**: this Release never includes proprietary NVIDIA userspace libraries or GSP firmware.",
-        "- `pack-nvidia-userspace.py` (`AGPL-3.0-only`) downloads and repackages the official `.run` locally on your machine.",
-        f"- Your userspace driver stack and `firmware-nvidia-gsp` must match `{args.driver_version}`.",
+        "- **No custom patches are applied** during verification: results reflect unmodified upstream `NVIDIA/open-gpu-kernel-modules` and official `.run`.",
+        "- **No NVIDIA binaries are distributed** in this Release (compatibility metadata, failure logs, and `pack-nvidia-userspace.py` only).",
+        "- `pack-nvidia-userspace.py` is `AGPL-3.0-only`.",
     ])
-
-    if any(r.get("package") for r in rows):
-        lines.extend([
-            "- Prebuilt module `.deb` packages install into `/lib/modules/<krel>/updates/nvidia-open/` and run `depmod -a <krel>` automatically. "
-            "If you also have `nvidia-kernel-open-dkms` installed, do not install both for the same kernel release.",
-        ])
 
     Path(args.out_notes).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
